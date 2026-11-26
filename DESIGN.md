@@ -1,7 +1,7 @@
-# Architecture Review — Credential Auditor
+# Architecture Review: Credential Auditor
 
-*For people reading, extending, or reviewing the code. It covers the design
-decisions and the order the project was built in. For what it does and how to
+*For people reading, extending or reviewing the code. It covers the design
+decisions and the order I built things in. For what it does and how to
 run it, see [README.md](README.md).*
 
 ---
@@ -17,13 +17,13 @@ run it, see [README.md](README.md).*
    over-permissioned extension. The ID blocklist is a secondary signal.
 3. **Never print a secret in full.** Matched credential values are redacted at
    the point of detection, before they enter a `Finding`.
-4. **One finding shape, severity-ranked.** Every check — extensions, secrets,
-   settings — emits the same `Finding` dataclass so reporting, filtering, and
-   the exit code have one code path.
-5. **No runtime dependencies.** `pyproject.toml` `dependencies = []`. Standard
-   library only (`json`, `re`, `zipfile`, `urllib`, `pathlib`, `platform`).
-   This keeps it trivially installable on a locked-down machine and auditable in
-   one sitting.
+4. **One finding format, sorted by severity.** Every check (extensions,
+   secrets, settings) returns the same `Finding` dataclass, so reporting,
+   filtering and the exit code each have one code path.
+5. **No runtime dependencies.** `pyproject.toml` has `dependencies = []`. It
+   uses only the standard library (`json`, `re`, `zipfile`, `urllib`,
+   `pathlib`, `platform`), so it installs easily on a locked-down machine and
+   the whole thing is small enough to read through.
 
 ---
 
@@ -35,7 +35,7 @@ run it, see [README.md](README.md).*
                           │
         ┌─────────────────┼──────────────────────────┐
         ▼                 ▼                          ▼
-  browsers.py        secrets_scan.py            (feed.py — only via
+  browsers.py        secrets_scan.py            (feed.py, only via
   find_all_profiles()  scan_local_configs()      `update-blocklist`)
         │                 │                          │
         ▼                 │                          ▼
@@ -116,8 +116,8 @@ Windows/macOS/Linux **without the browser running and without any browser API**.
 - `extensions_dir` is set to `None` rather than a non-existent path so callers
   do one `is None` check instead of `try`-ing an `iterdir()`.
 
-Everything downstream takes `list[BrowserProfile]`, which is also the test seam —
-tests build synthetic profile trees in `tmp_path` and never touch real browser
+Everything downstream takes `list[BrowserProfile]`, which also makes testing
+easy: tests build synthetic profile trees in `tmp_path` and never touch real browser
 data.
 
 ---
@@ -128,7 +128,7 @@ Up to four independent checks per extension, each producing its own `Finding`:
 blocklist match, high-risk permissions, dangerous combinations, and (Chromium
 only) Manifest V2.
 
-### 5.1 Manifest loading — the fiddly part
+### 5.1 Manifest loading (the tricky part)
 
 - **Version directory selection** (`_version_sort_key`): Chromium stores
   `Extensions/<id>/<version>_<n>/`. A string sort puts `9.0_0` above `10.0_0`,
@@ -136,14 +136,13 @@ only) Manifest V2.
   `(1, ...)` vs `(0, name)` prefix so any parseable version beats an
   unparseable directory name. The scanner walks candidates newest-first and
   takes the first that has a readable `manifest.json`.
-- **`utf-8-sig`** everywhere — Chrome ships manifests with a BOM.
+- **`utf-8-sig`** everywhere, because Chrome ships manifests with a BOM.
 - **`__MSG_name__` i18n placeholders** (`_resolve_i18n_message`): an extension's
   display name is often a locale key. Resolve it against `_locales/`, trying
   `default_locale`, then `en`/`en_US`, then any present locale, matching keys
   case-insensitively (as Chrome does). Falls back to `id (raw placeholder)`.
-  For Firefox `.xpi` this resolution is skipped — the strings are inside the
-  zip and it wasn't worth the complexity for a display string; it falls back to
-  the ID.
+  Firefox `.xpi` files skip this step and show the ID instead. The strings are
+  inside the zip, and a display name didn't seem worth the extra code.
 
 ### 5.2 The permission model
 
@@ -155,8 +154,8 @@ DANGEROUS_COMBOS = [ ({"cookies", "webRequest"}, "can exfiltrate session tokens"
 ```
 
 - A single high-risk permission → `Finding`. Severity is **`HIGH` if ≥ 3**
-  flagged permissions, else `MEDIUM` — a rough proxy for "how much does this
-  extension over-reach."
+  flagged permissions, else `MEDIUM`, as a rough measure of how much the
+  extension asks for.
 - A `DANGEROUS_COMBOS` set that is a subset of the extension's permissions →
   always **`CRITICAL`**. The combos are pairs that are each individually
   plausible but together enable a specific attack (read cookies + observe
@@ -197,7 +196,7 @@ For `.xpi` files the manifest must be at the archive root: a bundled
 ```
 load_blocklist(extra_path) =
     BUILTIN_BLOCKLIST                     # ~10 hand-picked, each cited to a named report
-    |> .update(load_cached_feed())       # thousands, from a community feed — only if cached
+    |> .update(load_cached_feed())       # thousands, from a community list, only if downloaded
     |> .update(user --blocklist file)    # optional per-run override
 ```
 
@@ -208,12 +207,13 @@ Design decisions:
 
 - **The built-in list is tiny and individually sourced.** Every entry's comment
   cites a specific security-research report (Socket.dev's 108-extension C2
-  cluster, The Hacker News' "Phantom Shuttle"). It exists to *demonstrate the
-  mechanism* credibly, not to be comprehensive.
-- **Broad coverage is opt-in.** `credaudit update-blocklist` fetches The Privacy
-  Commons Institute's `chrome-mal-ids` feed (CC BY 4.0) once and caches it to
-  `~/.cache/credaudit/blocklist_feed.json`. Every later scan reads the cache —
-  **offline** — and merges it transparently. A scan never fetches.
+  cluster, The Hacker News' "Phantom Shuttle"). It's there to show the check
+  works with real IDs, not to cover everything.
+- **Wider coverage is something you choose.** `credaudit update-blocklist`
+  downloads The Privacy Commons Institute's `chrome-mal-ids` list (CC BY 4.0)
+  once and saves it to `~/.cache/credaudit/blocklist_feed.json`. Every later
+  scan reads that saved copy **offline** and adds it in. A scan never
+  downloads anything.
 - **`_describe_feed_entry` tolerates schema drift.** The feed's per-entry shape
   has changed over time; the parser accepts several spellings of the threat
   field (`threat_types`/`threat_type`/`category`, list or string) and falls back
@@ -230,7 +230,7 @@ Design decisions:
 
 ### 7.1 What gets scanned
 
-- A fixed list of `CANDIDATE_RELATIVE_PATHS` under `$HOME` — `.aws/credentials`,
+- A fixed list of `CANDIDATE_RELATIVE_PATHS` under `$HOME`: `.aws/credentials`,
   `.npmrc`, `.netrc`, `.git-credentials`, `.docker/config.json`, `~/.ssh/id_*`,
   the gcloud application-default-credentials JSON, `.env`, shell histories,
   VS Code / Postman settings, etc. These are the files that empirically hold
@@ -246,10 +246,10 @@ Design decisions:
 
 ### 7.2 Guards that keep it fast and quiet
 
-- `SKIP_EXTENSIONS` — binary/asset types are skipped outright.
-- `MAX_FILE_SIZE = 5 MB` — anything larger is skipped (avoids scanning a
-  bundled `.json` data blob).
-- `read_text(errors="ignore")` — never crash on a bad byte.
+- `SKIP_EXTENSIONS`: binary and asset file types are skipped.
+- `MAX_FILE_SIZE = 5 MB`: anything larger is skipped (so it doesn't scan a big
+  bundled `.json` data file).
+- `read_text(errors="ignore")`: a bad byte never crashes the scan.
 - Per-file dedupe on `(pattern_name, lineno)` so one line matching a pattern
   twice yields one finding.
 
@@ -285,9 +285,9 @@ a stack trace.
 
 - **Chromium:** `_get(prefs, "a.b.c", default)` walks the `Preferences` JSON by
   dotted path. Each check compares against the *secure* expected value and only
-  flags the insecure state — password manager on, Safe Browsing off, leak
+  flags the insecure state: password manager on, Safe Browsing off, leak
   detection off, credit-card autofill on, geolocation defaulted to allow.
-- **Firefox:** `prefs.js` is not JSON — it's `user_pref("key", value);` lines.
+- **Firefox:** `prefs.js` isn't JSON; it's `user_pref("key", value);` lines.
   A single regex (`_FIREFOX_BOOL_RE`) pulls the boolean prefs into a dict, then
   the same style of check applies (saved logins on, breach alerts off, Safe
   Browsing off). Whether a Primary Password is set lives in `key4.db`, not
@@ -302,7 +302,7 @@ a stack trace.
 
 ## 9. Reporting and exit code ([`credaudit/report.py`](credaudit/report.py), [`cli.py`](credaudit/cli.py))
 
-- `_SEVERITY_ORDER = sorted(Severity, key=lambda s: -s.rank)` — derived from
+- `_SEVERITY_ORDER = sorted(Severity, key=lambda s: -s.rank)` is built from
   `rank`, so adding a severity level doesn't need a second edit.
 - `to_json` emits `{generated_at, summary, findings[]}` with a UTC timestamp;
   `to_console` groups by severity, highest first.
@@ -325,11 +325,12 @@ a stack trace.
 | `test_extensions.py` | synthetic `Extensions/<id>/<ver>/manifest.json` trees and Firefox `.xpi` zips in `tmp_path`; asserts permission/combo/blocklist/MV2 findings, MV3 `host_permissions` on Firefox, content scripts, ignored optional permissions, root-only `.xpi` manifests, and version-dir selection |
 | `test_secrets_scan.py` | temp files with planted fake secrets; asserts detection (incl. JSON-quoted keys), redaction (full value absent from output), binary skips, placeholder/`$VAR` negatives, encrypted-vs-unencrypted private keys, and `--scan-dir` file selection |
 | `test_settings.py` | synthetic `Preferences` JSON and `prefs.js`; asserts insecure toggles flag, secure ones don't, and an untouched Firefox profile is judged by Firefox's defaults |
-| `test_feed.py` | feed parsing / cache round-trip / rejecting a malformed response without clobbering the cache, and `update-blocklist` exiting 2 with a message (not a traceback) on fetch, parse, or write errors — `urllib` mocked, no network |
+| `test_feed.py` | feed parsing / cache round-trip / rejecting a malformed response without clobbering the cache, and `update-blocklist` exiting 2 with a message (not a traceback) on fetch, parse or write errors; `urllib` mocked, no network |
 | `test_benchmark.py` | gates on the labeled benchmark (next section) |
 
-The consistent pattern: build a fake home/profile tree, point the scanner at it,
-assert on `Finding`s. Nothing reads the developer's real browser or config.
+Every test works the same way: build a fake home/profile folder, point the
+scanner at it, and check the `Finding`s. Nothing reads a real browser profile
+or config on the test machine.
 
 ### 10.1 Detection benchmark ([`credaudit/benchmark.py`](credaudit/benchmark.py), [`data/benchmark/`](data/benchmark/))
 
@@ -376,8 +377,8 @@ assertions.
 - **New high-risk permission or combo:** add to `HIGH_RISK_PERMISSIONS` /
   `DANGEROUS_COMBOS`.
 - **Safari support:** a new `browsers.py` discovery function + an
-  `extensions.py` path for `.appex` bundles — the `Finding` contract is
-  unchanged.
+  `extensions.py` path for `.appex` bundles. The `Finding` format stays the
+  same.
 - **Consumers:** anything that wants structured output reads `--json`; that's
   how `host_intrusion_detector`'s `hids audit-credentials` integrates
   (subprocess + parse `findings[]`, see `hids/credaudit_bridge.py`).
@@ -386,13 +387,13 @@ assertions.
 
 ## 12. Known limitations
 
-- Regex secret detection has no entropy check — a random-looking 40-char value
+- Regex secret detection has no entropy check. A random-looking 40-char value
   not assigned to a known-key name is missed, and a long non-secret assigned to
   `api_key` is a false positive.
 - The permission model is heuristic; a legitimately broad extension (a real
   password manager) will flag as `HIGH`. The recommendation text says "review,"
   not "remove," for that reason.
-- `update-blocklist` is a manual refresh — no TTL, no auto-update.
+- `update-blocklist` only runs when you run it. There's no expiry or auto-update.
 - The Firefox saved-logins check can't tell whether a Primary Password is set
   (that lives in `key4.db`), so it flags saved logins whenever they're on.
 - Chromium `Preferences` can be locked while the browser is open on some

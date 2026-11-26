@@ -1,48 +1,48 @@
 # Credential Auditor
 
-A local, read-only browser/credential hygiene auditor. It scans **your own machine**
-for three classes of credential-related risk and produces a severity-ranked report:
+A read-only tool that checks **your own machine** for three kinds of credential
+risk and lists what it finds by severity:
 
-1. **Over-permissioned browser extensions** - parses installed Chrome/Edge/Brave and
-   Firefox extension manifests directly (no browser APIs or network calls) and flags
-   permissions, site access (including content scripts injected into every page), or
-   permission *combinations* that are commonly abused to steal session cookies,
-   clipboard secrets, or browsing history (e.g. `cookies` + `webRequest`).
-   Extension IDs are also checked against a built-in blocklist of extension IDs from
-   real, cited security research reports on malicious/removed extensions
-   (`credaudit/blocklist.py`, sources linked in the module docstring). For much broader
-   coverage, `credaudit update-blocklist` fetches and caches
-   [The Privacy Commons Institute's chrome-mal-ids feed](https://github.com/The-Privacy-Commons-Institute/chrome-mal-ids)
-   (CC BY 4.0), an actively maintained, community-curated database of several thousand
-   removed extension IDs -- see [Extension blocklist](#extension-blocklist) below. A
-   custom `--blocklist` JSON file can also be supplied.
-2. **Plaintext credentials in local config files** - walks common dev-tool config
-   locations (`.aws/credentials`, `.npmrc`, `.netrc`, `.git-credentials`,
-   `.docker/config.json`, `~/.ssh/id_*`, `.env` files, etc.) and pattern-matches for
-   AWS/GitHub/Slack/Google keys, unencrypted private keys (passphrase-protected ones are
-   skipped), JWTs, and generic password/token assignments, including JSON-style
-   `"api_key": "..."` keys. Matched values are **redacted** in the report
-   (`abcd…ef (32 chars)`), never printed in full.
-3. **Risky browser settings** - reads Chromium's `Preferences` JSON and Firefox's
-   `prefs.js` to flag things like Safe Browsing being disabled, the browser's built-in
-   password manager or saved logins being on, and breach-alert detection being turned
-   off.
+1. **Browser extensions with too many permissions.** It reads the manifests of
+   installed Chrome/Edge/Brave and Firefox extensions straight from disk (no
+   browser APIs, no network). It flags permissions, site access (including
+   content scripts that run on every page), and permission *combinations* that
+   are often abused to steal session cookies, clipboard contents or browsing
+   history (e.g. `cookies` + `webRequest`). Extension IDs are also checked
+   against a built-in blocklist taken from published security research on
+   malicious extensions (`credaudit/blocklist.py`; sources are linked in the
+   module docstring). For much wider coverage, `credaudit update-blocklist`
+   downloads and saves
+   [The Privacy Commons Institute's chrome-mal-ids list](https://github.com/The-Privacy-Commons-Institute/chrome-mal-ids)
+   (CC BY 4.0), a community-maintained database of several thousand removed
+   extension IDs (see [Extension blocklist](#extension-blocklist) below). You can
+   also pass your own `--blocklist` JSON file.
+2. **Plaintext credentials in config files.** It looks in the usual dev-tool
+   config files (`.aws/credentials`, `.npmrc`, `.netrc`, `.git-credentials`,
+   `.docker/config.json`, `~/.ssh/id_*`, `.env` files, etc.) for
+   AWS/GitHub/Slack/Google keys, private keys without a passphrase (keys with
+   one are skipped), JWTs, and password/token assignments, including JSON keys
+   like `"api_key": "..."`. Matches are **redacted** in the report
+   (`abcd…ef (32 chars)`), never shown in full.
+3. **Risky browser settings.** It reads Chromium's `Preferences` file and
+   Firefox's `prefs.js` for things like Safe Browsing turned off, the browser's
+   password manager or saved logins turned on, and breach alerts turned off.
 
 New to these terms? See the [Glossary](#glossary).
 
-## Why this project
+## Why I built it
 
-Browser extensions and locally saved dev credentials are a real, underrated attack
-surface - a single over-permissioned extension can silently exfiltrate session
-cookies from every site you visit, and secrets accidentally left in `.env` or
-`.aws/credentials` are a common source of real-world breaches. This tool automates
-the kind of manual audit a security-conscious engineer would otherwise do by hand.
+Extensions and saved dev credentials are easy to forget about. One extension
+with the wrong permissions can read your session cookies on every site, and keys
+left in `.env` or `.aws/credentials` are a common cause of real breaches. I
+wanted a quick way to check for both without doing it by hand.
 
-**Everything here is read-only and, by default, fully offline.** The tool never
-modifies browser state and only reads files already present on the local disk. The
-one exception is `credaudit update-blocklist`, an explicit, opt-in command that
-downloads a public extension-ID feed (see [Extension blocklist](#extension-blocklist));
-a normal `credaudit` scan makes no network calls.
+**It only reads, and by default it never touches the network.** It doesn't
+change any browser settings and only reads files already on disk. The one
+exception is `credaudit update-blocklist`, a separate command you have to run
+yourself to download a public list of extension IDs (see
+[Extension blocklist](#extension-blocklist)). A normal `credaudit` scan makes no
+network calls.
 
 ## Glossary
 
@@ -122,48 +122,46 @@ credaudit --blocklist my-blocklist.json
 credaudit update-blocklist
 ```
 
-Exit code is `1` if any `HIGH` or `CRITICAL` finding is present, `0` otherwise - handy
-for CI or a scheduled check.
+The exit code is `1` if there's any `HIGH` or `CRITICAL` finding and `0`
+otherwise, so you can use it in CI or a scheduled task.
 
 ## Extension blocklist
 
-`credaudit/blocklist.py` ships with a small, individually-cited built-in list (see
-the module docstring for sources). That's enough to demonstrate the mechanism, but
-real-world coverage needs more than ~10 hand-picked IDs. Run:
+`credaudit/blocklist.py` has a short built-in list, and each entry links to its
+source in the module docstring. That's enough to show the check works, but about
+10 hand-picked IDs won't catch much in practice. Run:
 
 ```bash
 credaudit update-blocklist
 ```
 
-to fetch [The Privacy Commons Institute's chrome-mal-ids feed](https://github.com/The-Privacy-Commons-Institute/chrome-mal-ids)
-(CC BY 4.0) - an actively maintained, community-curated database of several thousand
-extension IDs removed from the Chrome/Edge stores for malware, spyware, adware,
-search hijacking, and similar violations - and cache it to
-`~/.cache/credaudit/blocklist_feed.json`. Every subsequent `credaudit` scan
-transparently merges the cached feed into the blocklist check; no further network
-access happens unless `update-blocklist` is run again. A `--blocklist <file>` JSON
-file, if supplied, is layered on top of both.
+to download [The Privacy Commons Institute's chrome-mal-ids list](https://github.com/The-Privacy-Commons-Institute/chrome-mal-ids)
+(CC BY 4.0) and save it to `~/.cache/credaudit/blocklist_feed.json`. It's a
+maintained database of several thousand extension IDs removed from the
+Chrome/Edge stores for malware, spyware, adware, search hijacking and similar
+reasons. Every `credaudit` scan after that adds the saved list to the blocklist
+check; it only downloads again when you rerun `update-blocklist`. A
+`--blocklist <file>` JSON file, if given, is added on top of both.
 
 ## Design notes
 
-- `credaudit/browsers.py` locates installed Chrome/Edge/Brave/Firefox profiles across
-  Windows/macOS/Linux without depending on the browsers being open.
+- `credaudit/browsers.py` finds Chrome/Edge/Brave/Firefox profiles on
+  Windows/macOS/Linux; the browsers don't need to be open.
 - `credaudit/extensions.py` reads each extension's `manifest.json` (Chromium) or
-  unpacks Firefox `.xpi` archives, checking `permissions`/`host_permissions` and
-  content-script matches against a curated high-risk list plus a small set of
-  dangerous *combinations*. Both browsers share one permission-check function.
-- `credaudit/blocklist.py` / `credaudit/feed.py` check extension IDs against a small
-  cited built-in list plus an optionally cached external feed (see
+  unzips Firefox `.xpi` files, and checks `permissions`/`host_permissions` and
+  content-script matches against a list of risky permissions and a few risky
+  *combinations*. Both browsers use the same permission-check function.
+- `credaudit/blocklist.py` / `credaudit/feed.py` check extension IDs against the
+  small built-in list plus the downloaded list, if there is one (see
   [Extension blocklist](#extension-blocklist)).
-- `credaudit/secrets_scan.py` scans known credential-file locations and, optionally,
-  arbitrary directories (`--scan-dir`, which picks up `.env*`, config-format files,
-  shell scripts, and known credential filenames like `.npmrc` and `id_ed25519`) with
-  regexes for common secret formats. It skips binary files and caps file size to stay
-  fast and avoid false positives on assets.
-- `credaudit/settings.py` inspects browser preference files for security-related
-  toggles.
-- `credaudit/report.py` renders findings sorted by severity, either as a console
-  report or JSON.
+- `credaudit/secrets_scan.py` scans known credential files and, if asked, any
+  folder (`--scan-dir`, which picks up `.env*`, config files, shell scripts, and
+  known credential file names like `.npmrc` and `id_ed25519`) with regexes for
+  common secret formats. It skips binary files and very large files, which keeps
+  it fast and avoids false positives on things like images.
+- `credaudit/settings.py` checks browser settings files for security-related
+  options.
+- `credaudit/report.py` prints findings sorted by severity, as text or JSON.
 
 ## Tests
 
@@ -172,21 +170,25 @@ pip install -e ".[dev]"
 pytest
 ```
 
-45 tests across extensions, feed, secrets-scan, settings, and the detection
-benchmark. Tests use temporary, synthetic profile/manifest/config fixtures - they never touch
-your real browser data. CI (`.github/workflows/ci.yml`) runs the suite on Linux,
-macOS, and Windows against Python 3.10, 3.12, and 3.13.
+45 tests across extensions, feed, secrets scan, settings and the benchmark. They
+build fake profiles, manifests and config files in a temp folder and never touch
+your real browser data. CI (`.github/workflows/ci.yml`) runs them on Linux, macOS
+and Windows with Python 3.10, 3.12 and 3.13.
 
 ## Detection benchmark
 
-`data/benchmark/` is a hand-labeled corpus - realistic credential/config files
-with planted fake-but-real-format secrets and hard negatives (placeholders,
-templated DSNs, shell variables, an encrypted SSH key, git SHAs), synthetic
-Chromium extension manifests and Firefox `.xpi` archives (permission combos,
-content scripts, Manifest V2, a blocklisted ID), and browser preference files
-(each insecure toggle, a secure twin, and an untouched Firefox profile).
-`python scripts/run_benchmark.py` scores the scanners against it and prints a
-confusion matrix:
+`data/benchmark/` is a set of test files I labeled by hand:
+
+- config and credential files with fake secrets in real formats, plus lookalikes
+  that shouldn't be flagged (placeholders, templated connection strings, shell
+  variables, a passphrase-protected SSH key, git hashes)
+- fake Chromium extension manifests and Firefox `.xpi` files (risky permission
+  combinations, content scripts, Manifest V2, a blocklisted ID)
+- browser settings files (each insecure option, a secure version of each, and an
+  untouched Firefox profile)
+
+`python scripts/run_benchmark.py` scores the scanners against them and prints
+the counts:
 
 ```
 category     cases   TP   FP   FN   TN  precision   recall     F1
@@ -196,31 +198,31 @@ settings         7    5    0    0    2      1.000    1.000  1.000
 overall         74   32    2    0   40      0.941    1.000  0.970
 ```
 
-Full write-up, including the two tracked false positives and the known
-uncovered formats, is in [docs/benchmark.md](docs/benchmark.md) (regenerate
-with `--markdown`). Secrets are scored by scanning each fixture directly, so the
-numbers measure the patterns, not which files a real scan picks up; the
-write-up lists the fixtures that rely on a known path. `tests/test_benchmark.py`
-gates CI on recall (nothing missed), untracked precision (no new false
-positive), and each secret matching its expected pattern.
+The full writeup, with the two known false positives and the formats it doesn't
+detect yet, is in [docs/benchmark.md](docs/benchmark.md) (regenerate it with
+`--markdown`). The secrets checks are scored by scanning each test file
+directly. That measures the patterns, not which files a real scan would open;
+the writeup lists the test files that only get scanned because of where they
+sit. `tests/test_benchmark.py` fails CI if anything is missed, if a new false
+positive shows up, or if a secret matches the wrong pattern.
 
 ## Integration with host_intrusion_detector
 
-The companion [`host_intrusion_detector`](https://github.com/joeywangtx/host_intrusion_detector) project can run
-this tool as a periodic check: `hids audit-credentials` shells out to `credaudit --json`
-(after `pip install -e .` here puts it on PATH) and reports findings in HIDS's own
-risk-score format, so a single command covers both process-level and
-credential-hygiene attack surfaces. See `hids/credaudit_bridge.py`.
+My [`host_intrusion_detector`](https://github.com/joeywangtx/host_intrusion_detector)
+project can run this tool as a regular check. `hids audit-credentials` runs
+`credaudit --json` (once `pip install -e .` here has put it on PATH) and reports
+the findings with HIDS risk scores, so one command covers both suspicious
+processes and credential risks. See `hids/credaudit_bridge.py`.
 
 ## Possible extensions
 
-- Add Safari extension support (macOS `.appex` bundles).
-- Check OS keychain / Credential Manager entries for weak or reused secrets.
-- Periodically re-run `update-blocklist` (e.g. via a scheduled task) instead of
-  requiring a manual refresh.
+- Safari extensions (macOS `.appex` bundles).
+- Check OS keychain / Credential Manager entries for weak or reused passwords.
+- Rerun `update-blocklist` on a schedule (e.g. a scheduled task) instead of by
+  hand.
 
 ## License
 
-MIT - see [LICENSE](LICENSE). The optional external feed fetched by
+MIT, see [LICENSE](LICENSE). The optional list downloaded by
 `credaudit update-blocklist` is The Privacy Commons Institute's chrome-mal-ids
-database, licensed CC BY 4.0 and attributed in each finding it produces.
+database, licensed CC BY 4.0 and credited in each finding it produces.
