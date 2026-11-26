@@ -13,35 +13,53 @@ recall (no missed case) and untracked precision (no new false positive).
 - **secrets** - realistic config/credential files (`.aws/credentials`,
   `.git-credentials`, `.env`, `pip.conf`, `id_ed25519`, ...) with planted
   fake-but-real-format secrets as **positives**, and placeholder/template/
-  prose lines plus high-entropy non-secrets (git SHAs, image digests) as
-  **negatives**. Scored per line.
-- **extensions** - synthetic `manifest.json` trees: the cookies+webRequest
-  exfil combo, 3+ high-risk permissions, a single high-risk permission,
-  Manifest V2, a blocklisted ID, and two clean extensions.
+  prose lines, shell `$VAR` references, a passphrase-protected SSH key, and
+  high-entropy non-secrets (git SHAs, image digests) as **negatives**.
+  Scored per line; the expected pattern and severity are checked too.
+- **extensions** - synthetic Chromium `manifest.json` trees (the
+  cookies+webRequest exfil combo, 3+ high-risk permissions, a single
+  high-risk permission, a content script on `<all_urls>`, Manifest V2, a
+  blocklisted ID, two clean extensions) and Firefox `.xpi` archives (an MV3
+  `host_permissions` combo, and a clean one with a decoy nested manifest).
 - **settings** - synthetic Chromium `Preferences` / Firefox `prefs.js` with
-  each insecure toggle, and a secure twin for each browser.
+  each insecure toggle, a secure twin for each browser, and an untouched
+  Firefox profile (where `prefs.js` omits every default).
 
 ## Results
 
 | Category | Cases | TP | FP | FN | TN | Precision | Recall | F1 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| secrets | 49 | 18 | 2 | 0 | 29 | 0.900 | 1.000 | 0.947 |
-| extensions | 7 | 5 | 0 | 0 | 2 | 1.000 | 1.000 | 1.000 |
-| settings | 6 | 4 | 0 | 0 | 2 | 1.000 | 1.000 | 1.000 |
-| overall | 62 | 27 | 2 | 0 | 33 | 0.931 | 1.000 | 0.964 |
+| secrets | 57 | 20 | 2 | 0 | 35 | 0.909 | 1.000 | 0.952 |
+| extensions | 10 | 7 | 0 | 0 | 3 | 1.000 | 1.000 | 1.000 |
+| settings | 7 | 5 | 0 | 0 | 2 | 1.000 | 1.000 | 1.000 |
+| overall | 74 | 32 | 2 | 0 | 40 | 0.941 | 1.000 | 0.970 |
 
-**Overall: precision 93.1%, recall 100.0%, F1 0.964** over 62 labeled cases.
+**Overall: precision 94.1%, recall 100.0%, F1 0.970** over 74 labeled cases.
 
 ## False positives (mis-flagged)
 
 - secrets/env.example:5 -> Connection string with credentials [tracked]  (user:password@localhost in a committed .env.example)
 - secrets/config.template.yml:3 -> Connection string with credentials [tracked]  (${DB_USER}:${DB_PASS}@ templated DSN)
 
-Entries tagged `[tracked]` are known placeholder/template shapes that match a format pattern. Fix: extend the placeholder negative-lookahead (`${`, `{{`, `%`, `CHANGEME`, ...) to the specific-format patterns (AWS secret, connection string) and skip `*.example` / `*.template` / `*.sample` files.
+Entries tagged `[tracked]` are known placeholder/template shapes that match a format pattern. Fix: extend the placeholder negative-lookahead (`$`, `{{`, `%`, `CHANGEME`, ...) to the specific-format patterns (AWS secret, connection string) and skip `*.example` / `*.template` / `*.sample` files.
 
 ## Known gaps (not scored)
 
 - `secrets/gaps/stripe.env:2` - not detected - Stripe sk_live_ secret key - no dedicated pattern; key name STRIPE_SECRET_KEY does not hit the \bsecret_key word boundary
 - `secrets/gaps/redis_passwordonly.env:1` - not detected - redis://:password@host - connection-string pattern requires a non-empty username
 - `secrets/gaps/high_entropy.txt:1` - not detected - high-entropy token with no nearby key name - no entropy check (DESIGN.md section 12)
+
+## File selection (not scored)
+
+Secrets are scored by scanning each fixture directly, which measures the
+patterns but not which files get scanned. On a real machine a file is
+scanned if it sits at a known path under the home directory
+(`CANDIDATE_RELATIVE_PATHS`, e.g. `~/.git-credentials`, `~/.ssh/id_ed25519`)
+or if `--scan-dir` picks it up by name. These positive-bearing fixtures
+would not be picked up by `--scan-dir` under their fixture names (several
+are stand-ins for dotfiles that are covered by a known path):
+
+- `secrets/aws_credentials`
+- `secrets/git_credentials`
+- `secrets/session.jwt`
 

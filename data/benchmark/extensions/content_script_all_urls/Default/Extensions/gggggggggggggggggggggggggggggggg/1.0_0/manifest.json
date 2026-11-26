@@ -1,0 +1,21 @@
+{
+  "name": "Page Highlighter",
+  "manifest_version": 3,
+  "version": "1.0",
+  "permissions": [
+    "storage"
+  ],
+  "optional_permissions": [
+    "cookies"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ]
+    }
+  ]
+}

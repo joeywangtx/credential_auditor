@@ -1,5 +1,5 @@
 {
-  "_comment": "Ground truth for the detection benchmark. See docs/benchmark.md. Line numbers are 1-based. 'known_false_positive' marks a negative the current patterns are expected to mis-flag (tracked, excluded from the pass/fail gate but shown in the scorecard). 'known_gaps' are secret formats not yet covered - reported, not scored.",
+  "_comment": "Ground truth for the detection benchmark. See docs/benchmark.md. Line numbers are 1-based. For secrets, the expected 'pattern' and 'severity' are checked too (a mismatch is reported as a note and fails tests/test_benchmark.py). 'known_false_positive' marks a negative the current patterns are expected to mis-flag (tracked, excluded from the pass/fail gate but shown in the scorecard). 'known_gaps' are secret formats not yet covered - reported, not scored.",
   "secrets": {
     "positives": [
       {"file": "secrets/aws_credentials", "line": 3, "pattern": "AWS Access Key ID", "severity": "CRITICAL"},
@@ -19,7 +19,9 @@
       {"file": "secrets/app_config.ini", "line": 11, "pattern": "Generic API key/token assignment", "severity": "HIGH"},
       {"file": "secrets/secrets.yaml", "line": 2, "pattern": "Slack Token", "severity": "HIGH"},
       {"file": "secrets/secrets.yaml", "line": 3, "pattern": "Password-like assignment", "severity": "HIGH"},
-      {"file": "secrets/secrets.yaml", "line": 4, "pattern": "Generic API key/token assignment", "severity": "HIGH"}
+      {"file": "secrets/secrets.yaml", "line": 4, "pattern": "Generic API key/token assignment", "severity": "HIGH"},
+      {"file": "secrets/app_settings.json", "line": 3, "pattern": "Generic API key/token assignment", "severity": "HIGH"},
+      {"file": "secrets/app_settings.json", "line": 6, "pattern": "Password-like assignment", "severity": "HIGH"}
     ],
     "negatives": [
       {"file": "secrets/slack_app.json", "line": 4, "why": "Slack webhook URL - not a basic-auth credential"},
@@ -52,7 +54,13 @@
       {"file": "secrets/notes.md", "line": 6, "why": "prose mentioning deploy token"},
       {"file": "secrets/build_metadata.json", "line": 2, "why": "git commit sha, no keyword"},
       {"file": "secrets/build_metadata.json", "line": 3, "why": "artifact sha256, no keyword"},
-      {"file": "secrets/build_metadata.json", "line": 5, "why": "container image digest"}
+      {"file": "secrets/build_metadata.json", "line": 5, "why": "container image digest"},
+      {"file": "secrets/app_settings.json", "line": 4, "why": "redirect URI, no credentials"},
+      {"file": "secrets/app_settings.json", "line": 7, "why": "empty JSON password value"},
+      {"file": "secrets/app_settings.json", "line": 8, "why": "${...} placeholder in a JSON value"},
+      {"file": "secrets/backup.sh", "line": 2, "why": "$DB_PASS shell variable reference, not a literal password"},
+      {"file": "secrets/backup.sh", "line": 3, "why": "echo"},
+      {"file": "secrets/id_ed25519_encrypted", "line": 1, "why": "passphrase-protected OpenSSH key (cipher aes256-ctr) - not a plaintext credential"}
     ],
     "known_gaps": [
       {"file": "secrets/gaps/stripe.env", "line": 2, "why": "Stripe sk_live_ secret key - no dedicated pattern; key name STRIPE_SECRET_KEY does not hit the \\bsecret_key word boundary"},
@@ -68,17 +76,21 @@
       {"dir": "extensions/legacy_mv2", "browser": "chrome", "detect": true, "category": "extension_manifest_version", "severity": "LOW", "why": "Manifest V2"},
       {"dir": "extensions/blocklisted_id", "browser": "chrome", "detect": true, "category": "extension_blocklisted", "severity": "CRITICAL", "why": "ID is in the built-in blocklist"},
       {"dir": "extensions/clean_notetaker", "browser": "chrome", "detect": false, "why": "storage + alarms only"},
-      {"dir": "extensions/clean_theme", "browser": "chrome", "detect": false, "why": "theme, no permissions"}
+      {"dir": "extensions/clean_theme", "browser": "chrome", "detect": false, "why": "theme, no permissions"},
+      {"dir": "extensions/firefox_mv3_combo", "browser": "firefox", "profile": "p1.default", "detect": true, "category": "extension_permission_combo", "severity": "CRITICAL", "why": "Firefox MV3 .xpi: cookies + host_permissions <all_urls> (host access lives in host_permissions in MV3)"},
+      {"dir": "extensions/firefox_clean", "browser": "firefox", "profile": "p1.default", "detect": false, "why": "Firefox .xpi, storage only; a bundled lib/vendor/manifest.json with broad permissions must not be read as the extension's manifest"},
+      {"dir": "extensions/content_script_all_urls", "browser": "chrome", "detect": true, "category": "extension_permission", "severity": "MEDIUM", "why": "harmless permissions, but a content script injected into <all_urls>; optional cookies permission not counted"}
     ]
   },
   "settings": {
     "cases": [
-      {"dir": "settings/chromium_insecure", "browser": "chrome", "detect": true, "min_findings": 4, "why": "password manager on, Safe Browsing off, card autofill on, leak detection off, geolocation allow-by-default"},
+      {"dir": "settings/chromium_insecure", "browser": "chrome", "detect": true, "min_findings": 5, "why": "password manager on, Safe Browsing off, card autofill on, leak detection off, geolocation allow-by-default"},
       {"dir": "settings/chromium_pwmgr_only", "browser": "chrome", "detect": true, "min_findings": 1, "why": "only the built-in password manager is on"},
       {"dir": "settings/chromium_safebrowsing_off", "browser": "chrome", "detect": true, "min_findings": 1, "why": "only Safe Browsing is off"},
       {"dir": "settings/chromium_secure", "browser": "chrome", "detect": false, "why": "every checked toggle is at its secure value"},
       {"dir": "settings/firefox_insecure", "browser": "firefox", "profile": "p1.default", "detect": true, "min_findings": 3, "why": "saved logins on, breach alerts off, Safe Browsing off"},
-      {"dir": "settings/firefox_secure", "browser": "firefox", "profile": "p1.default", "detect": false, "why": "every checked pref is at its secure value"}
+      {"dir": "settings/firefox_secure", "browser": "firefox", "profile": "p1.default", "detect": false, "why": "every checked pref is at its secure value"},
+      {"dir": "settings/firefox_default", "browser": "firefox", "profile": "p1.default", "detect": true, "min_findings": 1, "why": "untouched profile: prefs.js omits defaults, and Firefox saves logins by default"}
     ]
   }
 }

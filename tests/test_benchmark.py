@@ -30,8 +30,14 @@ def test_no_untracked_false_positives(results):
 
 
 def test_secrets_precision_floor(results):
-    # 0.90 today (2 tracked placeholder FPs / 20 positives); alert if it drops.
+    # 0.909 today (20 TP out of 22 flagged lines; the 2 FPs are tracked placeholders); alert if it drops.
     assert results["secrets"].precision >= 0.85
+
+
+def test_secrets_match_expected_pattern(results):
+    # A positive caught by the wrong pattern (or at the wrong severity) is a TP
+    # on the scorecard, but it means the labels and the patterns disagree.
+    assert not results["secrets"].notes, results["secrets"].notes
 
 
 def test_extensions_and_settings_are_exact(results):
@@ -47,9 +53,9 @@ def test_overall_f1_floor(results):
 
 def test_every_case_is_scored(results):
     # guards against a fixture file going missing (which would silently shrink the corpus)
-    assert results["secrets"].total >= 45
-    assert results["extensions"].total == 7
-    assert results["settings"].total == 6
+    assert results["secrets"].total >= 55
+    assert results["extensions"].total == 10
+    assert results["settings"].total == 7
 
 
 def test_labels_reference_existing_fixtures():

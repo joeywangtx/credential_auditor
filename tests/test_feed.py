@@ -1,6 +1,10 @@
 import json
+import urllib.error
 from unittest.mock import patch
 
+import pytest
+
+from credaudit.cli import main
 from credaudit.feed import load_cached_feed, update_cache
 
 
@@ -40,6 +44,34 @@ def test_load_cached_feed_builds_id_to_reason_map(tmp_path):
 
     assert set(result) == {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
     assert "spyware" in result["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+
+
+def test_update_cache_rejects_unexpected_payload_and_keeps_old_cache(tmp_path):
+    cache_path = tmp_path / "feed.json"
+    cache_path.write_text(json.dumps(_fake_feed_payload()))
+
+    for bad in ({"meta": {}}, ["not", "a", "dict"], {"extensions": "nope"}):
+        with patch("credaudit.feed.fetch_feed", return_value=bad):
+            with pytest.raises(ValueError):
+                update_cache(cache_path)
+
+    assert len(load_cached_feed(cache_path)) == 2
+
+
+def test_cli_update_blocklist_reports_errors_without_traceback(tmp_path, capsys):
+    cache_path = tmp_path / "feed.json"
+    cases = [
+        json.JSONDecodeError("bad", "doc", 0),
+        ValueError("unexpected feed format"),
+        urllib.error.URLError("offline"),
+    ]
+    for exc in cases:
+        with patch("credaudit.feed.fetch_feed", side_effect=exc):
+            assert main(["update-blocklist", "--cache-path", str(cache_path)]) == 2
+    with patch("credaudit.feed.fetch_feed", return_value=_fake_feed_payload()), \
+         patch("pathlib.Path.write_text", side_effect=PermissionError("denied")):
+        assert main(["update-blocklist", "--cache-path", str(cache_path)]) == 2
+    assert capsys.readouterr().err.count("error:") == 4
 
 
 def test_load_cached_feed_missing_file_returns_empty(tmp_path):

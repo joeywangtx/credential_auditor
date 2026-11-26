@@ -25,7 +25,7 @@ from pathlib import Path
 
 from credaudit.browsers import BrowserProfile
 from credaudit.extensions import scan_extensions
-from credaudit.secrets_scan import _scan_file
+from credaudit.secrets_scan import _is_scan_dir_candidate, _scan_file
 from credaudit.settings import scan_settings
 
 BENCHMARK_ROOT = Path(__file__).resolve().parent.parent / "data" / "benchmark"
@@ -116,8 +116,16 @@ def score_secrets(spec: dict, root: Path = BENCHMARK_ROOT) -> Score:
     findings_by_file = {rel: _secret_findings_by_line(root / rel) for rel in files}
 
     for p in positives:
-        if findings_by_file.get(p["file"], {}).get(p["line"]):
+        hits = findings_by_file.get(p["file"], {}).get(p["line"])
+        if hits:
             s.tp += 1
+            got = {h.metadata.get("pattern") for h in hits}
+            if p.get("pattern") and p["pattern"] not in got:
+                s.notes.append(f'{p["file"]}:{p["line"]}: expected {p["pattern"]}, got {sorted(got)}')
+            elif p.get("severity") and p["severity"] not in {
+                h.severity.value for h in hits if h.metadata.get("pattern") == p["pattern"]
+            }:
+                s.notes.append(f'{p["file"]}:{p["line"]}: expected severity {p["severity"]}')
         else:
             s.fn += 1
             s.fn_detail.append(f'{p["file"]}:{p["line"]} expected {p["pattern"]}')
@@ -143,6 +151,21 @@ def score_secrets(spec: dict, root: Path = BENCHMARK_ROOT) -> Score:
             s.fp_detail.append(f"{rel}:{line} -> {_patterns(hits)}  (unlabeled line)")
 
     return s
+
+
+def scan_dir_coverage(spec: dict, root: Path = BENCHMARK_ROOT) -> list[str]:
+    """Positive-bearing fixtures that `--scan-dir` would NOT pick up by filename.
+
+    Secrets are scored by calling ``_scan_file`` on each fixture directly, which
+    measures the patterns but skips the file-selection step. This lists the
+    fixtures whose names fall outside ``--scan-dir``'s filter, so the scorecard
+    says plainly which detections depend on the file being in a known location
+    (``CANDIDATE_RELATIVE_PATHS``) rather than being found by a directory walk.
+    Fixture names are often stand-ins for dotfiles (``git_credentials`` for
+    ``.git-credentials``), so a name listed here isn't necessarily a real gap.
+    """
+    files = sorted({p["file"] for p in spec["positives"]})
+    return [f for f in files if not _is_scan_dir_candidate(Path(f).name)]
 
 
 def report_gaps(spec: dict, root: Path = BENCHMARK_ROOT) -> list[tuple]:
@@ -243,6 +266,7 @@ def run_all(root: Path = BENCHMARK_ROOT) -> dict:
         "settings": settings,
         "overall": overall,
         "gaps": report_gaps(labels["secrets"], root),
+        "scan_dir_skipped": scan_dir_coverage(labels["secrets"], root),
     }
 
 
@@ -283,6 +307,11 @@ def format_scorecard(results: dict) -> str:
             mark = "now DETECTED - promote to positives" if detected else "not detected"
             lines.append(f"  - {file}:{line} [{mark}] {why}")
 
+    skipped = results.get("scan_dir_skipped")
+    if skipped:
+        lines += ["", "fixtures --scan-dir would not pick up by filename (scored via _scan_file directly):"]
+        lines += [f"  - {f}" for f in skipped]
+
     return "\n".join(lines)
 
 
@@ -304,13 +333,17 @@ def format_markdown(results: dict) -> str:
         "- **secrets** - realistic config/credential files (`.aws/credentials`,",
         "  `.git-credentials`, `.env`, `pip.conf`, `id_ed25519`, ...) with planted",
         "  fake-but-real-format secrets as **positives**, and placeholder/template/",
-        "  prose lines plus high-entropy non-secrets (git SHAs, image digests) as",
-        "  **negatives**. Scored per line.",
-        "- **extensions** - synthetic `manifest.json` trees: the cookies+webRequest",
-        "  exfil combo, 3+ high-risk permissions, a single high-risk permission,",
-        "  Manifest V2, a blocklisted ID, and two clean extensions.",
+        "  prose lines, shell `$VAR` references, a passphrase-protected SSH key, and",
+        "  high-entropy non-secrets (git SHAs, image digests) as **negatives**.",
+        "  Scored per line; the expected pattern and severity are checked too.",
+        "- **extensions** - synthetic Chromium `manifest.json` trees (the",
+        "  cookies+webRequest exfil combo, 3+ high-risk permissions, a single",
+        "  high-risk permission, a content script on `<all_urls>`, Manifest V2, a",
+        "  blocklisted ID, two clean extensions) and Firefox `.xpi` archives (an MV3",
+        "  `host_permissions` combo, and a clean one with a decoy nested manifest).",
         "- **settings** - synthetic Chromium `Preferences` / Firefox `prefs.js` with",
-        "  each insecure toggle, and a secure twin for each browser.",
+        "  each insecure toggle, a secure twin for each browser, and an untouched",
+        "  Firefox profile (where `prefs.js` omits every default).",
         "",
         "## Results",
         "",
@@ -339,7 +372,7 @@ def format_markdown(results: dict) -> str:
         lines += [
             "Entries tagged `[tracked]` are known placeholder/template shapes that match a "
             "format pattern. Fix: extend the placeholder negative-lookahead "
-            "(`${`, `{{`, `%`, `CHANGEME`, ...) to the specific-format patterns "
+            "(`$`, `{{`, `%`, `CHANGEME`, ...) to the specific-format patterns "
             "(AWS secret, connection string) and skip `*.example` / `*.template` / `*.sample` files.",
             "",
         ]
@@ -350,6 +383,23 @@ def format_markdown(results: dict) -> str:
         for file, line, detected, why in gaps:
             state = "**now detected**" if detected else "not detected"
             lines.append(f"- `{file}:{line}` - {state} - {why}")
+        lines.append("")
+
+    skipped = results.get("scan_dir_skipped")
+    if skipped:
+        lines += [
+            "## File selection (not scored)",
+            "",
+            "Secrets are scored by scanning each fixture directly, which measures the",
+            "patterns but not which files get scanned. On a real machine a file is",
+            "scanned if it sits at a known path under the home directory",
+            "(`CANDIDATE_RELATIVE_PATHS`, e.g. `~/.git-credentials`, `~/.ssh/id_ed25519`)",
+            "or if `--scan-dir` picks it up by name. These positive-bearing fixtures",
+            "would not be picked up by `--scan-dir` under their fixture names (several",
+            "are stand-ins for dotfiles that are covered by a known path):",
+            "",
+        ]
+        lines += [f"- `{f}`" for f in skipped]
         lines.append("")
 
     return "\n".join(lines)

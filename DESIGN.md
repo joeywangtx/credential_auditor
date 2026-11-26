@@ -61,7 +61,7 @@ run it, see [README.md](README.md).*
 ```
 
 `findings.py` depends on nothing. `browsers.py` depends on nothing. Everything
-else depends on those two and, where relevant, on `blocklist.py`/`feed.py`.
+else depends on those two and, where needed, on `blocklist.py`/`feed.py`.
 No scanner imports another scanner.
 
 ---
@@ -124,7 +124,9 @@ data.
 
 ## 5. Extension scanning ([`credaudit/extensions.py`](credaudit/extensions.py))
 
-Three independent checks per extension, each producing its own `Finding`:
+Up to four independent checks per extension, each producing its own `Finding`:
+blocklist match, high-risk permissions, dangerous combinations, and (Chromium
+only) Manifest V2.
 
 ### 5.1 Manifest loading — the fiddly part
 
@@ -159,15 +161,29 @@ DANGEROUS_COMBOS = [ ({"cookies", "webRequest"}, "can exfiltrate session tokens"
   always **`CRITICAL`**. The combos are pairs that are each individually
   plausible but together enable a specific attack (read cookies + observe
   network = lift session tokens).
-- `permissions` and `host_permissions` are unioned before checking, because MV3
-  split host access into its own key.
-- Manifest V2 → a `LOW` finding (persistent background pages, looser CSP; being
-  phased out).
+- `permissions` and `host_permissions` are unioned before checking, for both
+  browsers, because MV3 (Chromium and Firefox) split host access into its own key.
+- **Content-script `matches`** count toward the high-risk-permission finding (a
+  script injected into `<all_urls>` reads every page) but **not** toward
+  `DANGEROUS_COMBOS`: content scripts grant page access, not the host scope the
+  `cookies`/`webRequest` APIs need, so counting them would manufacture
+  `CRITICAL` combos.
+- **`optional_permissions` / `optional_host_permissions` are ignored.** They are
+  only granted if the user approves a runtime prompt, and the manifest can't
+  say whether they did.
+- Manifest V2 → a `LOW` finding, Chromium only (persistent background pages,
+  looser CSP; being phased out). Firefox has no announced MV2 end-of-life.
 
-The Chromium and Firefox paths duplicate the three checks rather than sharing a
-helper. That's a conscious trade: the inputs differ (dir tree vs. zip, `_locales`
-resolution vs. not, `host_permissions` present vs. not) enough that a shared
-function would be mostly branching. If a fourth browser type appears, factor then.
+Manifest *loading* differs per browser (dir tree vs. zip, `_locales` resolution
+vs. not), but once a manifest dict is in hand both paths call the same
+`_permission_findings()` and `_blocklist_finding()`. They used to be duplicated
+on the theory that the inputs differed; in practice the copy drifted (the
+Firefox copy ignored `host_permissions`, so an MV3 `.xpi` with `cookies` +
+`<all_urls>` came out `MEDIUM` instead of `CRITICAL`), so they now share one
+implementation.
+
+For `.xpi` files the manifest must be at the archive root: a bundled
+`lib/.../manifest.json` is not the extension's manifest.
 
 ### 5.3 Blocklist check
 
@@ -215,12 +231,18 @@ Design decisions:
 ### 7.1 What gets scanned
 
 - A fixed list of `CANDIDATE_RELATIVE_PATHS` under `$HOME` — `.aws/credentials`,
-  `.npmrc`, `.netrc`, `.git-credentials`, `.docker/config.json`, `.env`, shell
-  histories, VS Code / Postman settings, etc. These are the files that
-  empirically hold plaintext secrets.
+  `.npmrc`, `.netrc`, `.git-credentials`, `.docker/config.json`, `~/.ssh/id_*`,
+  the gcloud application-default-credentials JSON, `.env`, shell histories,
+  VS Code / Postman settings, etc. These are the files that empirically hold
+  plaintext secrets. (gcloud's `credentials.db` is SQLite, which the binary
+  skip would drop, so the plaintext ADC JSON is listed instead.)
 - Optionally, `--scan-dir` roots walked with `os.walk`, pruning
-  `.git`/`node_modules`/`__pycache__`/`.venv`/`venv`, matching `.env*` and
-  common config extensions (`.ini`, `.cfg`, `.conf`, `.json`, `.yml`, `.yaml`).
+  `.git`/`node_modules`/`__pycache__`/`.venv`/`venv`. A file is scanned if it is
+  `.env*`, has a config-style suffix (`SCAN_DIR_SUFFIXES`: `.ini`, `.cfg`,
+  `.conf`, `.json`, `.yml`, `.yaml`, `.toml`, `.properties`, `.sh`, `.pem`,
+  `.key`), or is a known credential filename (`SCAN_DIR_FILENAMES`: `.npmrc`,
+  `.netrc`, `.pgpass`, `credentials`, `id_rsa`, `id_ed25519`, ...). Prose
+  (`.md`, `.txt`) is deliberately not walked.
 
 ### 7.2 Guards that keep it fast and quiet
 
@@ -237,9 +259,18 @@ Design decisions:
 high-confidence formats first (`AKIA…`, `ghp_…`, Slack `xox…`, Google `AIza…`,
 PEM headers, JWT), then the generic assignment patterns
 (`password = ...`, `api_key: ...`, `scheme://user:pass@host`). The generic
-patterns carry inline negative lookaheads for template/placeholder markers
-(`{{`, `${`, `%`, `CHANGEME`, `xxxx`, `<`) so `password = ${DB_PASS}` doesn't
-fire.
+assignment patterns allow an optional closing quote after the key name, so
+JSON-style `"api_key": "..."` matches as well as INI/YAML/`.env` forms. They
+also carry inline negative lookaheads for template/placeholder markers
+(`{{`, `$`, `%`, `CHANGEME`, `xxxx`, `<`), so `password = ${DB_PASS}` and the
+shell form `PGPASSWORD=$DB_PASS` don't fire.
+
+**Encrypted private keys are skipped.** A PEM header match only counts if the
+key is unencrypted: `_private_key_is_encrypted` checks for the
+`Proc-Type: 4,ENCRYPTED` / `BEGIN ENCRYPTED PRIVATE KEY` markers and, for the
+OpenSSH format, decodes the body and reads the length-prefixed cipher name after
+the `openssh-key-v1\0` magic (`none` = unencrypted). Anything it can't parse is
+treated as unencrypted and still flagged.
 
 ### 7.4 Redaction ([`_redact`](credaudit/secrets_scan.py))
 
@@ -258,10 +289,14 @@ a stack trace.
   detection off, credit-card autofill on, geolocation defaulted to allow.
 - **Firefox:** `prefs.js` is not JSON — it's `user_pref("key", value);` lines.
   A single regex (`_FIREFOX_BOOL_RE`) pulls the boolean prefs into a dict, then
-  the same style of check applies (saved logins without a Primary Password,
-  breach alerts off, Safe Browsing off).
+  the same style of check applies (saved logins on, breach alerts off, Safe
+  Browsing off). Whether a Primary Password is set lives in `key4.db`, not
+  `prefs.js`, so the saved-logins finding can only recommend setting one.
 - The default in each `_get`/`.get` call encodes the browser's own default, so a
-  pref that simply isn't present is treated correctly.
+  pref that simply isn't present is treated correctly. This matters most for
+  Firefox, whose `prefs.js` omits every pref left at its default: an untouched
+  profile has no `signon.rememberSignons` line at all, and saved logins are on
+  by default.
 
 ---
 
@@ -287,10 +322,11 @@ a stack trace.
 
 | File | Approach |
 |---|---|
-| `test_extensions.py` | synthetic `Extensions/<id>/<ver>/manifest.json` trees in `tmp_path`; asserts permission/combo/blocklist/MV2 findings and version-dir selection |
-| `test_secrets_scan.py` | temp files with planted fake secrets; asserts detection, redaction (full value absent from output), size/binary skips |
-| `test_settings.py` | synthetic `Preferences` JSON and `prefs.js`; asserts each insecure toggle flags and each secure one doesn't |
-| `test_feed.py` | feed parsing / schema-drift tolerance / cache round-trip with `urllib` mocked — no network |
+| `test_extensions.py` | synthetic `Extensions/<id>/<ver>/manifest.json` trees and Firefox `.xpi` zips in `tmp_path`; asserts permission/combo/blocklist/MV2 findings, MV3 `host_permissions` on Firefox, content scripts, ignored optional permissions, root-only `.xpi` manifests, and version-dir selection |
+| `test_secrets_scan.py` | temp files with planted fake secrets; asserts detection (incl. JSON-quoted keys), redaction (full value absent from output), binary skips, placeholder/`$VAR` negatives, encrypted-vs-unencrypted private keys, and `--scan-dir` file selection |
+| `test_settings.py` | synthetic `Preferences` JSON and `prefs.js`; asserts insecure toggles flag, secure ones don't, and an untouched Firefox profile is judged by Firefox's defaults |
+| `test_feed.py` | feed parsing / cache round-trip / rejecting a malformed response without clobbering the cache, and `update-blocklist` exiting 2 with a message (not a traceback) on fetch, parse, or write errors — `urllib` mocked, no network |
+| `test_benchmark.py` | gates on the labeled benchmark (next section) |
 
 The consistent pattern: build a fake home/profile tree, point the scanner at it,
 assert on `Finding`s. Nothing reads the developer's real browser or config.
@@ -305,9 +341,16 @@ and scores per category.
 - **Secrets are scored per line.** Positives are planted fake-but-real-format
   secrets in realistic files; negatives are placeholder/template/prose lines
   and high-entropy non-secrets. A finding on any unlabeled line also counts as
-  a false positive, so the corpus can't hide one.
+  a false positive, so the corpus can't hide one. Each positive's expected
+  `pattern` and `severity` are checked too; a mismatch is a note that fails CI.
+- **File selection isn't scored.** Secrets fixtures are fed to `_scan_file`
+  directly, so the benchmark measures patterns, not which files a real scan
+  reaches. `scan_dir_coverage()` lists the positive-bearing fixtures that
+  `--scan-dir` wouldn't pick up by name, so that dependency is visible rather
+  than hidden in a 100% recall number.
 - **`known_false_positive`** in `labels.json` marks a negative the current
-  regexes are expected to mis-flag (templated `${...}@host` DSNs). It still
+  regexes are expected to mis-flag (a `user:password@localhost` DSN in a
+  committed `.env.example`, and a templated `${...}:${...}@host` DSN). It still
   counts against reported precision, but `Score.untracked_fp` excludes it so
   the CI gate is "no *new* false positive" rather than "perfect".
 - **`known_gaps`** are formats with no pattern yet (Stripe `sk_live_`,
@@ -350,5 +393,7 @@ assertions.
   password manager) will flag as `HIGH`. The recommendation text says "review,"
   not "remove," for that reason.
 - `update-blocklist` is a manual refresh — no TTL, no auto-update.
+- The Firefox saved-logins check can't tell whether a Primary Password is set
+  (that lives in `key4.db`), so it flags saved logins whenever they're on.
 - Chromium `Preferences` can be locked while the browser is open on some
   platforms; the scanner reads what it can and moves on.

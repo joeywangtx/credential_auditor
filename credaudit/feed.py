@@ -45,10 +45,16 @@ def fetch_feed(timeout: float = 15.0) -> dict:
 
 
 def update_cache(cache_path: Path | None = None, timeout: float = 15.0) -> tuple[Path, int]:
-    """Fetch the feed and write it to the local cache. Returns (path, entry_count)."""
+    """Fetch the feed and write it to the local cache. Returns (path, entry_count).
+
+    Raises ValueError if the response isn't the expected ``{"extensions": [...]}``
+    shape, so a bad or changed upstream response never overwrites a good cache.
+    """
     cache_path = cache_path or default_cache_path()
     payload = fetch_feed(timeout=timeout)
-    entries = payload.get("extensions", [])
+    entries = payload.get("extensions") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("unexpected feed format: no 'extensions' list")
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -65,9 +71,13 @@ def load_cached_feed(cache_path: Path | None = None) -> dict[str, str]:
         payload = json.loads(cache_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
+    if not isinstance(payload, dict):
+        return {}
 
     result: dict[str, str] = {}
-    for entry in payload.get("extensions", []):
+    for entry in payload.get("extensions", []) or []:
+        if not isinstance(entry, dict):
+            continue
         ext_id = entry.get("ext_id")
         if not ext_id:
             continue

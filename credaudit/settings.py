@@ -27,6 +27,8 @@ def _scan_chromium_preferences(profile: BrowserProfile) -> list[Finding]:
         prefs = json.loads(prefs_path.read_text(encoding="utf-8", errors="ignore"))
     except (OSError, json.JSONDecodeError):
         return findings
+    if not isinstance(prefs, dict):
+        return findings
 
     location = f"{profile.browser}:{profile.profile_name}:Preferences"
 
@@ -112,17 +114,21 @@ def _scan_firefox_prefs(profile: BrowserProfile) -> list[Finding]:
     except OSError:
         return findings
 
+    # prefs.js only records prefs the user has changed, so every .get() default
+    # below is Firefox's own default (saved logins: on; breach alerts and Safe
+    # Browsing: on).
     values = {name: (val == "true") for name, val in _FIREFOX_BOOL_RE.findall(text)}
     location = f"firefox:{profile.profile_name}:prefs.js"
 
-    if values.get("signon.rememberSignons") is True:
+    if values.get("signon.rememberSignons", True) is True:
         findings.append(
             Finding(
                 category="risky_setting",
                 severity=Severity.MEDIUM,
                 title="Firefox saved logins are enabled",
                 detail="Firefox will offer to store site credentials; without a Primary Password they decrypt "
-                       "for any local process running as the user.",
+                       "for any local process running as the user. (Whether a Primary Password is set "
+                       "can't be read from prefs.js, so this flags saved logins being on.)",
                 location=location,
                 recommendation="Set a Firefox Primary Password (about:preferences#privacy) to encrypt saved logins.",
             )

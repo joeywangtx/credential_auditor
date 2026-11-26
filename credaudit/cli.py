@@ -54,6 +54,12 @@ def cmd_update_blocklist(args: argparse.Namespace) -> int:
     except (urllib.error.URLError, TimeoutError) as exc:
         print(f"error: could not fetch the blocklist feed: {exc}", file=sys.stderr)
         return 2
+    except ValueError as exc:  # includes json.JSONDecodeError
+        print(f"error: the blocklist feed response was not usable: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: could not write the feed cache to {cache_path}: {exc}", file=sys.stderr)
+        return 2
     print(f"Cached {count} extension IDs to {path}")
     return 0
 

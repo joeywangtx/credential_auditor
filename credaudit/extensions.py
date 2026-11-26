@@ -60,9 +60,10 @@ def _load_chromium_manifest(ext_version_dir: Path) -> dict | None:
         return None
     try:
         text = manifest_path.read_text(encoding="utf-8-sig")
-        return json.loads(text)
-    except (OSError, json.JSONDecodeError):
+        manifest = json.loads(text)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
+    return manifest if isinstance(manifest, dict) else None
 
 
 _MSG_RE = re.compile(r"^__MSG_(.+)__$")
@@ -119,6 +120,89 @@ def _chromium_extension_name(ext_id: str, manifest: dict, version_dir: Path) -> 
     return name
 
 
+def _content_script_hosts(manifest: dict) -> set[str]:
+    """URL patterns the extension's content scripts are injected into.
+
+    A content script matching ``<all_urls>`` can read and modify every page
+    even when ``permissions`` looks harmless. These grant page access only (not
+    the cookies/webRequest APIs' host scope), so they count toward the
+    high-risk-permission finding but not toward DANGEROUS_COMBOS.
+    """
+    hosts: set[str] = set()
+    for script in manifest.get("content_scripts", []) or []:
+        if isinstance(script, dict):
+            hosts.update(m for m in script.get("matches", []) or [] if isinstance(m, str))
+    return hosts
+
+
+def _permission_set(manifest: dict) -> set[str]:
+    """Granted API + host permissions. MV3 (Chromium and Firefox) splits host
+    access into ``host_permissions``; MV2 puts it in ``permissions``. Optional
+    permissions are not counted: they are only granted if the user approves a
+    runtime prompt."""
+    perms = manifest.get("permissions", []) or []
+    hosts = manifest.get("host_permissions", []) or []
+    return {p for p in [*perms, *hosts] if isinstance(p, str)}
+
+
+def _blocklist_finding(name: str, ext_id: str, location: str, reason: str) -> Finding:
+    return Finding(
+        category="extension_blocklisted",
+        severity=Severity.CRITICAL,
+        title=f"Extension '{name}' matches a known-malicious extension ID",
+        detail=reason,
+        location=location,
+        recommendation="Remove this extension immediately and rotate any credentials used while "
+                       "it was installed.",
+        metadata={"extension_id": ext_id},
+    )
+
+
+def _permission_findings(name: str, ext_id: str, location: str, manifest: dict) -> list[Finding]:
+    """High-risk-permission and dangerous-combination checks, shared by the
+    Chromium and Firefox paths."""
+    findings: list[Finding] = []
+    all_perms = _permission_set(manifest)
+    cs_hosts = _content_script_hosts(manifest)
+
+    reasons_by_perm = {p: HIGH_RISK_PERMISSIONS[p] for p in all_perms if p in HIGH_RISK_PERMISSIONS}
+    for host in cs_hosts - all_perms:
+        if host in HIGH_RISK_PERMISSIONS:
+            reasons_by_perm[host] = "Content script injected into every site: " + HIGH_RISK_PERMISSIONS[host]
+
+    flagged = sorted(reasons_by_perm)
+    if flagged:
+        reasons = "; ".join(f"'{p}': {reasons_by_perm[p]}" for p in flagged)
+        severity = Severity.HIGH if len(flagged) >= 3 else Severity.MEDIUM
+        findings.append(
+            Finding(
+                category="extension_permission",
+                severity=severity,
+                title=f"Extension '{name}' requests {len(flagged)} high-risk permission(s)",
+                detail=reasons,
+                location=location,
+                recommendation="Review why this extension needs these permissions; remove it if unused or untrusted.",
+                metadata={"extension_id": ext_id, "permissions": sorted(all_perms),
+                          "content_script_matches": sorted(cs_hosts)},
+            )
+        )
+
+    for combo, reason in DANGEROUS_COMBOS:
+        if combo <= all_perms:
+            findings.append(
+                Finding(
+                    category="extension_permission_combo",
+                    severity=Severity.CRITICAL,
+                    title=f"Extension '{name}' has a dangerous permission combination",
+                    detail=f"Permissions {sorted(combo)} together: {reason}",
+                    location=location,
+                    recommendation="Treat this extension as high-risk; verify its publisher and necessity, or remove it.",
+                    metadata={"extension_id": ext_id, "combo": sorted(combo)},
+                )
+            )
+    return findings
+
+
 def _scan_chromium_extension(
     ext_id: str, ext_dir: Path, profile: BrowserProfile, blocklist: dict[str, str]
 ) -> list[Finding]:
@@ -138,56 +222,14 @@ def _scan_chromium_extension(
         return findings
 
     name = _chromium_extension_name(ext_id, manifest, version_dir)
-    permissions = set(manifest.get("permissions", []) or [])
-    host_permissions = set(manifest.get("host_permissions", []) or [])
-    all_perms = permissions | host_permissions
-
     location = f"{profile.browser}:{profile.profile_name}:{ext_id}"
 
     if ext_id in blocklist:
-        findings.append(
-            Finding(
-                category="extension_blocklisted",
-                severity=Severity.CRITICAL,
-                title=f"Extension '{name}' matches a known-malicious extension ID",
-                detail=blocklist[ext_id],
-                location=location,
-                recommendation="Remove this extension immediately and rotate any credentials used while "
-                               "it was installed.",
-                metadata={"extension_id": ext_id},
-            )
-        )
+        findings.append(_blocklist_finding(name, ext_id, location, blocklist[ext_id]))
 
-    flagged = sorted(p for p in all_perms if p in HIGH_RISK_PERMISSIONS)
-    if flagged:
-        reasons = "; ".join(f"'{p}': {HIGH_RISK_PERMISSIONS[p]}" for p in flagged)
-        severity = Severity.HIGH if len(flagged) >= 3 else Severity.MEDIUM
-        findings.append(
-            Finding(
-                category="extension_permission",
-                severity=severity,
-                title=f"Extension '{name}' requests {len(flagged)} high-risk permission(s)",
-                detail=reasons,
-                location=location,
-                recommendation="Review why this extension needs these permissions; remove it if unused or untrusted.",
-                metadata={"extension_id": ext_id, "permissions": sorted(all_perms)},
-            )
-        )
+    findings.extend(_permission_findings(name, ext_id, location, manifest))
 
-    for combo, reason in DANGEROUS_COMBOS:
-        if combo <= all_perms:
-            findings.append(
-                Finding(
-                    category="extension_permission_combo",
-                    severity=Severity.CRITICAL,
-                    title=f"Extension '{name}' has a dangerous permission combination",
-                    detail=f"Permissions {sorted(combo)} together: {reason}",
-                    location=location,
-                    recommendation="Treat this extension as high-risk; verify its publisher and necessity, or remove it.",
-                    metadata={"extension_id": ext_id, "combo": sorted(combo)},
-                )
-            )
-
+    # Chromium-only: Firefox has no announced MV2 end-of-life, so MV2 there isn't a signal.
     if manifest.get("manifest_version") == 2:
         findings.append(
             Finding(
@@ -211,12 +253,14 @@ def _scan_firefox_extension_xpi(
     findings: list[Finding] = []
     try:
         with zipfile.ZipFile(xpi_path) as zf:
-            names = zf.namelist()
-            manifest_name = next((n for n in names if n.endswith("manifest.json")), None)
-            if manifest_name is None:
+            # The manifest must be at the archive root; a nested `foo/manifest.json`
+            # (e.g. a bundled library) is not the extension's manifest.
+            if "manifest.json" not in zf.namelist():
                 return findings
-            manifest = json.loads(zf.read(manifest_name).decode("utf-8-sig"))
-    except (OSError, zipfile.BadZipFile, json.JSONDecodeError):
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8-sig"))
+    except (OSError, zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError):
+        return findings
+    if not isinstance(manifest, dict):
         return findings
 
     ext_id = xpi_path.stem
@@ -225,53 +269,12 @@ def _scan_firefox_extension_xpi(
         # Firefox stores localized strings in _locales inside the xpi; resolving
         # that is more involved, so just fall back to the id for readability.
         name = ext_id
-    permissions = set(manifest.get("permissions", []) or [])
     location = f"firefox:{profile.profile_name}:{ext_id}"
 
     if ext_id in blocklist:
-        findings.append(
-            Finding(
-                category="extension_blocklisted",
-                severity=Severity.CRITICAL,
-                title=f"Extension '{name}' matches a known-malicious extension ID",
-                detail=blocklist[ext_id],
-                location=location,
-                recommendation="Remove this extension immediately and rotate any credentials used while "
-                               "it was installed.",
-                metadata={"extension_id": ext_id},
-            )
-        )
+        findings.append(_blocklist_finding(name, ext_id, location, blocklist[ext_id]))
 
-    flagged = sorted(p for p in permissions if p in HIGH_RISK_PERMISSIONS)
-    if flagged:
-        reasons = "; ".join(f"'{p}': {HIGH_RISK_PERMISSIONS[p]}" for p in flagged)
-        severity = Severity.HIGH if len(flagged) >= 3 else Severity.MEDIUM
-        findings.append(
-            Finding(
-                category="extension_permission",
-                severity=severity,
-                title=f"Extension '{name}' requests {len(flagged)} high-risk permission(s)",
-                detail=reasons,
-                location=location,
-                recommendation="Review why this extension needs these permissions; remove it if unused or untrusted.",
-                metadata={"extension_id": ext_id, "permissions": sorted(permissions)},
-            )
-        )
-
-    for combo, reason in DANGEROUS_COMBOS:
-        if combo <= permissions:
-            findings.append(
-                Finding(
-                    category="extension_permission_combo",
-                    severity=Severity.CRITICAL,
-                    title=f"Extension '{name}' has a dangerous permission combination",
-                    detail=f"Permissions {sorted(combo)} together: {reason}",
-                    location=location,
-                    recommendation="Treat this extension as high-risk; verify its publisher and necessity, or remove it.",
-                    metadata={"extension_id": ext_id, "combo": sorted(combo)},
-                )
-            )
-
+    findings.extend(_permission_findings(name, ext_id, location, manifest))
     return findings
 
 

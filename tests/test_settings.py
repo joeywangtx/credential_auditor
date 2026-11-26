@@ -49,6 +49,27 @@ def test_firefox_prefs_flags_remember_signons(tmp_path):
     assert any("phishing" in t or "malware" in t for t in titles)
 
 
+def test_firefox_default_profile_flags_saved_logins(tmp_path):
+    # prefs.js omits prefs left at their default, and Firefox saves logins by default.
+    profile_dir = tmp_path / "abc.default"
+    profile_dir.mkdir()
+    (profile_dir / "prefs.js").write_text('user_pref("browser.startup.homepage", "https://example.com");\n')
+    profile = BrowserProfile("firefox", "abc.default", profile_dir, None)
+
+    titles = [f.title.lower() for f in scan_settings([profile])]
+
+    assert titles == ["firefox saved logins are enabled"]
+
+
+def test_firefox_saved_logins_off_is_not_flagged(tmp_path):
+    profile_dir = tmp_path / "abc.default"
+    profile_dir.mkdir()
+    (profile_dir / "prefs.js").write_text('user_pref("signon.rememberSignons", false);\n')
+    profile = BrowserProfile("firefox", "abc.default", profile_dir, None)
+
+    assert scan_settings([profile]) == []
+
+
 def test_missing_preferences_file_returns_empty(tmp_path):
     profile_dir = tmp_path / "Default"
     profile_dir.mkdir()
