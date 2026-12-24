@@ -6,6 +6,7 @@ from credaudit.settings import scan_settings
 
 
 def test_flags_password_manager_enabled(tmp_path):
+    """Chrome's built-in password saving being on is flagged."""
     profile_dir = tmp_path / "Default"
     profile_dir.mkdir()
     (profile_dir / "Preferences").write_text(json.dumps({
@@ -20,6 +21,7 @@ def test_flags_password_manager_enabled(tmp_path):
 
 
 def test_flags_safe_browsing_disabled(tmp_path):
+    """Chrome Safe Browsing turned off is flagged."""
     profile_dir = tmp_path / "Default"
     profile_dir.mkdir()
     (profile_dir / "Preferences").write_text(json.dumps({
@@ -34,6 +36,7 @@ def test_flags_safe_browsing_disabled(tmp_path):
 
 
 def test_firefox_prefs_flags_remember_signons(tmp_path):
+    """Firefox prefs.js: saved logins on and phishing protection off are both flagged."""
     profile_dir = tmp_path / "abc.default"
     profile_dir.mkdir()
     (profile_dir / "prefs.js").write_text(
@@ -50,6 +53,8 @@ def test_firefox_prefs_flags_remember_signons(tmp_path):
 
 
 def test_firefox_default_profile_flags_saved_logins(tmp_path):
+    """A pref missing from prefs.js means Firefox's default, and saved logins are on by
+    default, so they're flagged."""
     # prefs.js omits prefs left at their default, and Firefox saves logins by default.
     profile_dir = tmp_path / "abc.default"
     profile_dir.mkdir()
@@ -62,6 +67,7 @@ def test_firefox_default_profile_flags_saved_logins(tmp_path):
 
 
 def test_firefox_saved_logins_off_is_not_flagged(tmp_path):
+    """Explicitly turning off saved logins produces no finding."""
     profile_dir = tmp_path / "abc.default"
     profile_dir.mkdir()
     (profile_dir / "prefs.js").write_text('user_pref("signon.rememberSignons", false);\n')
@@ -71,6 +77,7 @@ def test_firefox_saved_logins_off_is_not_flagged(tmp_path):
 
 
 def test_missing_preferences_file_returns_empty(tmp_path):
+    """A profile with no Preferences file yields no findings and doesn't crash."""
     profile_dir = tmp_path / "Default"
     profile_dir.mkdir()
     profile = BrowserProfile("chrome", "Default", profile_dir, None)

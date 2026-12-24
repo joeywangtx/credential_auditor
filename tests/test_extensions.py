@@ -18,6 +18,8 @@ def _no_cached_feed():
 
 
 def _make_chromium_profile(tmp_path: Path, manifest: dict, ext_id: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
+    """Helper: a fake Chrome profile with one installed extension, laid out like
+    `Extensions/<id>/<version>/manifest.json` on disk."""
     profile_dir = tmp_path / "Default"
     ext_version_dir = profile_dir / "Extensions" / ext_id / "1.0_0"
     ext_version_dir.mkdir(parents=True)
@@ -31,6 +33,8 @@ def _make_chromium_profile(tmp_path: Path, manifest: dict, ext_id: str = "aaaaaa
 
 
 def test_flags_high_risk_permissions(tmp_path):
+    """cookies + webRequest + all-URL host access is flagged, and the dangerous
+    combination is raised separately as CRITICAL."""
     manifest = {
         "name": "Suspicious Extension",
         "manifest_version": 3,
@@ -48,6 +52,7 @@ def test_flags_high_risk_permissions(tmp_path):
 
 
 def test_benign_extension_produces_no_permission_findings(tmp_path):
+    """An extension asking only for `storage` raises no permission finding."""
     manifest = {
         "name": "Simple Note Taker",
         "manifest_version": 3,
@@ -61,6 +66,7 @@ def test_benign_extension_produces_no_permission_findings(tmp_path):
 
 
 def test_manifest_v2_flagged_as_low_severity(tmp_path):
+    """Deprecated Manifest V2 is reported once, as LOW: outdated, not malicious."""
     manifest = {"name": "Old Extension", "manifest_version": 2, "permissions": ["storage"]}
     profile = _make_chromium_profile(tmp_path, manifest)
 
@@ -72,6 +78,8 @@ def test_manifest_v2_flagged_as_low_severity(tmp_path):
 
 
 def test_flags_blocklisted_extension_id(tmp_path):
+    """A known-malicious ID from the built-in blocklist is CRITICAL, even with a harmless
+    name and permissions."""
     blocklisted_id = "obifanppcpchlehkjipahhphbcbjekfa"
     manifest = {"name": "Innocuous Name", "manifest_version": 3, "permissions": ["storage"]}
     profile = _make_chromium_profile(tmp_path, manifest, ext_id=blocklisted_id)
@@ -84,6 +92,7 @@ def test_flags_blocklisted_extension_id(tmp_path):
 
 
 def test_custom_blocklist_file(tmp_path):
+    """A user-supplied blocklist file is honored, and its reason text ends up in the finding."""
     custom_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     manifest = {"name": "Custom Flagged", "manifest_version": 3, "permissions": ["storage"]}
     profile = _make_chromium_profile(tmp_path, manifest, ext_id=custom_id)
@@ -99,6 +108,7 @@ def test_custom_blocklist_file(tmp_path):
 
 
 def test_resolves_msg_placeholder_name_from_locales(tmp_path):
+    """`__MSG_appName__` names are looked up in _locales, so findings show the real name."""
     manifest = {
         "name": "__MSG_appName__",
         "default_locale": "en",
@@ -119,6 +129,8 @@ def test_resolves_msg_placeholder_name_from_locales(tmp_path):
 
 
 def test_picks_highest_version_dir(tmp_path):
+    """With several version folders, the newest is scanned, compared numerically
+    (10.0 > 9.0) rather than as text."""
     ext_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     profile_dir = tmp_path / "Default"
     for version, perms in (("9.0_0", ["storage"]), ("10.0_0", ["cookies", "webRequest", "tabs"])):
@@ -135,6 +147,8 @@ def test_picks_highest_version_dir(tmp_path):
 
 def _make_firefox_profile(tmp_path: Path, manifest: dict, xpi_name: str = "ext@example.com.xpi",
                           extra_files: dict | None = None):
+    """Helper: a fake Firefox profile with one .xpi (zip) extension. `manifest=None`
+    leaves out the root manifest; `extra_files` adds other entries to the zip."""
     profile_dir = tmp_path / "abc.default"
     ext_dir = profile_dir / "extensions"
     ext_dir.mkdir(parents=True)
@@ -147,6 +161,7 @@ def _make_firefox_profile(tmp_path: Path, manifest: dict, xpi_name: str = "ext@e
 
 
 def test_firefox_mv3_host_permissions_count(tmp_path):
+    """Firefox MV3 `host_permissions` count toward the risky combo, just as in Chrome."""
     # MV3 moved host access into host_permissions in Firefox too; the combo must fire.
     manifest = {"name": "X", "manifest_version": 3, "permissions": ["cookies"],
                 "host_permissions": ["<all_urls>"]}
@@ -159,6 +174,8 @@ def test_firefox_mv3_host_permissions_count(tmp_path):
 
 
 def test_firefox_ignores_nested_manifest(tmp_path):
+    """Only the .xpi's root manifest.json counts; a library's nested one must not cause
+    false findings."""
     nested = json.dumps({"permissions": ["cookies", "webRequest", "<all_urls>"]})
     profile = _make_firefox_profile(
         tmp_path, {"name": "Clean", "manifest_version": 3, "permissions": ["storage"]},
@@ -168,11 +185,14 @@ def test_firefox_ignores_nested_manifest(tmp_path):
 
 
 def test_firefox_xpi_without_root_manifest_is_skipped(tmp_path):
+    """An .xpi with no root manifest is skipped quietly, not crashed on."""
     profile = _make_firefox_profile(tmp_path, None, extra_files={"lib/manifest.json": "{}"})
     assert scan_extensions([profile]) == []
 
 
 def test_content_script_on_all_urls_is_flagged_but_not_as_combo(tmp_path):
+    """A content script on every site is flagged, but it doesn't make the cookies combo
+    CRITICAL, because content-script matches don't grant cookie-API host access."""
     manifest = {
         "name": "Highlighter", "manifest_version": 3, "permissions": ["storage", "cookies"],
         "content_scripts": [{"matches": ["<all_urls>"], "js": ["c.js"]}],
@@ -186,17 +206,20 @@ def test_content_script_on_all_urls_is_flagged_but_not_as_combo(tmp_path):
 
 
 def test_optional_permissions_are_not_counted(tmp_path):
+    """Optional permissions aren't granted until the user approves them, so they don't count."""
     manifest = {"name": "Opt", "manifest_version": 3, "permissions": ["storage"],
                 "optional_permissions": ["cookies", "history"], "optional_host_permissions": ["<all_urls>"]}
     assert scan_extensions([_make_chromium_profile(tmp_path, manifest)]) == []
 
 
 def test_non_object_manifest_is_skipped(tmp_path):
+    """A manifest that is valid JSON but not an object is skipped, not crashed on."""
     profile = _make_chromium_profile(tmp_path, ["not", "a", "manifest"])
     assert scan_extensions([profile]) == []
 
 
 def test_no_extensions_dir_returns_empty(tmp_path):
+    """A profile with no extensions folder simply yields no findings."""
     profile = BrowserProfile(
         browser="chrome", profile_name="Default", profile_dir=tmp_path, extensions_dir=None
     )
